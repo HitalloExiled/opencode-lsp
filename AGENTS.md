@@ -81,6 +81,10 @@ pure test to make a constrained environment green.
 
 ## Git workflow
 
-The repo is a submodule of `opencode-tools`. Commit here first, push
-`origin main`, then bump the pointer in the parent. Never commit parent and
-submodule changes in one shot from the parent.
+The repo is a submodule of `opencode-tools`. Never commit on `main`:
+`git switch -c <type>/<slug>` from an up-to-date `main`, commit on the branch,
+and merge only after the user approves (`git merge --no-ff`). Delete the branch
+once merged (local and `origin`) — no dead branches. A push happens on approval,
+submodule first; then bump the pointer on a parent branch, re-pointing at this
+repo's new `main` tip. Never commit parent and submodule changes in one shot from
+the parent.
