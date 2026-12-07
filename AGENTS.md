@@ -57,6 +57,16 @@ watcher skip with the reason instead of failing; `ignored()` is covered by a
 pure test that runs everywhere. Do not turn that skip into a pass or drop the
 pure test to make a constrained environment green.
 
+## The desktop is almost never the right tool here
+
+This plugin has no side panel — there is no UI to validate in the desktop.
+Its verification is the fake-server suite (`bun test test`) plus typecheck:
+diagnostics, navigation and watcher behavior are proven there. Do not spend
+time bringing the desktop + devtools up for an lsp change. The decision rule
+in the parent repo (`AGENTS.md` § "Validating plugin UI in the OpenCode
+desktop") still applies: tests prove "the function is right", the desktop
+proves "the screen behaves" — and here there is no screen.
+
 ## Hard rules
 
 - **Only paths inside the project are read or sent to a server.** Resolve
