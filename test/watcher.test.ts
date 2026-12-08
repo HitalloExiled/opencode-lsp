@@ -79,6 +79,40 @@ describe("ProjectWatcher", () => {
     await new Promise((resolve) => setTimeout(resolve, 150));
     expect(changes).toEqual([]);
   });
+
+  withWatcher(title("announces the files of a directory removed as a whole"), async () => {
+    const { root, changes } = setup();
+    const dir = join(root, "src");
+    mkdirSync(dir);
+    writeFileSync(join(dir, "app.ts"), "export const x = 1\n");
+    await waitFor(() => changes.some((change) => change.type === CREATED));
+
+    // inotify drops the watches of the files together with the directory, so
+    // the deletion must be announced from the tracked directory, not by event.
+    rmSync(dir, { recursive: true });
+    await waitFor(() =>
+      changes.some((change) => change.type === DELETED && change.uri.endsWith("/src/app.ts")),
+    );
+  });
+
+  withWatcher(title("keeps watching after a directory is removed"), async () => {
+    const { root, changes } = setup();
+    mkdirSync(join(root, "src"));
+    rmSync(join(root, "src"), { recursive: true });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+
+    writeFileSync(join(root, "other.ts"), "export const y = 2\n");
+    await waitFor(() => changes.some((change) => change.uri.endsWith("/other.ts")));
+  });
+
+  withWatcher(title("watches directories created inside a new directory"), async () => {
+    const { root, changes } = setup();
+    // Both the directory and its file exist before the watch of `src` is
+    // established; the adoption scan must still report the file.
+    mkdirSync(join(root, "src/deep"), { recursive: true });
+    writeFileSync(join(root, "src/deep/app.ts"), "export const x = 1\n");
+    await waitFor(() => changes.some((change) => change.uri.endsWith("/src/deep/app.ts")));
+  });
 });
 
 describe("ignored", () => {
