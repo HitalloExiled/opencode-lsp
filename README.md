@@ -215,6 +215,10 @@ configuration in the project.
   open are re-read and sent as `didChange`, so a script edit does not leave a
   stale buffer. A server that ignores both can stay stale until the file is
   read or edited; for bulk rewrites the compiler remains the source of truth.
+- The watcher watches source directories only: dependencies (`node_modules`),
+  build output and VCS directories are never watched, so the inotify budget
+  stays proportional to the source tree. A directory that cannot be watched
+  (inotify exhaustion) degrades that subtree only, never the whole watcher.
 - A server that fails to start, or sends a malformed protocol message, stays
   disabled until the plugin reloads.
 - Servers are **not** sandboxed: they inherit the OpenCode environment and OS
