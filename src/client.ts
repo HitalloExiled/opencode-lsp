@@ -97,6 +97,11 @@ export class LspClient {
     );
   }
 
+  /** The server process ID, while it runs; logged with the pool lifecycle. */
+  get pid(): number | undefined {
+    return this.#child?.pid;
+  }
+
   async start(): Promise<void> {
     const [command, ...args] = this.#options.command;
     if (!command) throw new Error(`${this.id}: no command configured`);
@@ -105,6 +110,9 @@ export class LspClient {
       cwd: this.#options.root,
       env: { ...process.env, ...this.#options.env },
       stdio: ["pipe", "pipe", "pipe"],
+      // Own process group so a forced stop reaps the server's descendants too
+      // (tsserver, typingsInstaller). Windows has no process groups here.
+      detached: process.platform !== "win32",
     });
     this.#child = child;
     child.stdout?.on("data", (chunk: Buffer) => this.#onData(chunk));
@@ -231,7 +239,7 @@ export class LspClient {
       if (child.exitCode === null && child.signalCode === null) {
         await new Promise<void>((resolve) => {
           const timer = setTimeout(() => {
-            child.kill("SIGKILL");
+            this.#killTree(child);
             resolve();
           }, 1_000);
           child.once("exit", () => {
@@ -243,6 +251,24 @@ export class LspClient {
     }
     this.#child = undefined;
     this.#rejectPending(new Error(`${this.id}: server stopped`));
+  }
+
+  /**
+   * Kill the server together with the children it spawned (tsserver,
+   * typingsInstaller). The extra processes run in the group created at spawn,
+   * so signalling the group reaches all of them; a server that exited without
+   * reaping its children keeps them alive otherwise.
+   */
+  #killTree(child: ChildProcess): void {
+    if (process.platform === "win32") {
+      child.kill("SIGKILL");
+      return;
+    }
+    try {
+      process.kill(-child.pid!, "SIGKILL");
+    } catch {
+      child.kill("SIGKILL");
+    }
   }
 
   #rejectPending(error: Error): void {
@@ -265,7 +291,8 @@ export class LspClient {
     this.#reader.reset();
     this.#rejectPending(failure);
     if (this.#options.debug) console.error(failure.message);
-    this.#child?.kill("SIGKILL");
+    const child = this.#child;
+    if (child) this.#killTree(child);
   }
 
   #onData(chunk: Buffer): void {

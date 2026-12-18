@@ -203,6 +203,24 @@ describe("resolveSettings", () => {
     });
   });
 
+  test("caps the typescript server's heap and lets the user raise it", () => {
+    const defaults = temp();
+    write(defaults, "opencode.json", { lsp: { typescript: {} } });
+    const capped = resolveSettings(project(), {}, env(defaults));
+    cleanup();
+    const typescript = capped.servers.find((server) => server.id === "typescript");
+    expect(typescript?.initialization).toMatchObject({ maxTsServerMemory: 2048 });
+
+    const custom = temp();
+    write(custom, "opencode.json", {
+      lsp: { typescript: { initialization: { maxTsServerMemory: 4096 } } },
+    });
+    const raised = resolveSettings(project(), {}, env(custom));
+    cleanup();
+    const overridden = raised.servers.find((server) => server.id === "typescript");
+    expect(overridden?.initialization).toMatchObject({ maxTsServerMemory: 4096 });
+  });
+
   test("resolves options and defaults", () => {
     const settings = resolveSettings(
       project(),

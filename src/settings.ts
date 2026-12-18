@@ -42,6 +42,12 @@ const NAMES = ["opencode.json", "opencode.jsonc"] as const;
  * defaults; a user `initialization` deep-merges over them.
  */
 const BUILTIN_INITIALIZATION: Record<string, Record<string, unknown>> = {
+  // tsserver indexes the whole project and can grow to several GB per server;
+  // the language server turns this into --max-old-space-size for tsserver.
+  // Deep-merged with (and overridable by) the user's `initialization`.
+  typescript: {
+    maxTsServerMemory: 2048,
+  },
   eslint: {
     enable: true,
     nodePath: null,

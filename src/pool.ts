@@ -391,7 +391,7 @@ export class LspPool {
       .start()
       .then(() => {
         current.client = client;
-        this.#log(`${target.key} started`);
+        this.#lifecycle(`${target.key} started (pid ${client.pid ?? "?"})`);
         this.#touch(current);
         this.#watch();
         return client;
@@ -471,7 +471,7 @@ export class LspPool {
     entry.warmed = false;
     this.#hub.forgetServer(client.id);
     await client.stop().catch(() => undefined);
-    this.#log(`${client.id} stopped after idle`);
+    this.#lifecycle(`${client.id} stopped after idle`);
   }
 
   async shutdown(): Promise<void> {
@@ -487,10 +487,25 @@ export class LspPool {
         await client?.stop();
       }),
     );
+    if (entries.length > 0) this.#lifecycle("pool shut down");
   }
 
   #log(message: string): void {
     if (this.#settings.debug) console.error(`[lsp] ${message}`);
+  }
+
+  /**
+   * Lifecycle events are always logged: a leaked server is only visible from
+   * the pool's spawn/stop trail, not from a `debug` flag someone forgot.
+   */
+  #lifecycle(message: string): void {
+    console.error(`[lsp] pool: ${message}; ${this.#running()} server(s) running`);
+  }
+
+  #running(): number {
+    let count = 0;
+    for (const entry of this.#entries.values()) if (entry.client?.running) count++;
+    return count;
   }
 }
 

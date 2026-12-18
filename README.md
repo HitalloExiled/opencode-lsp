@@ -139,6 +139,20 @@ tsserver.js". Install TypeScript 5.x/6.x globally (`npm i -g typescript@6`)
 or in the project; the server falls back to a valid global install when the
 workspace one is unusable. Using 7.1's native LSP needs a different client.
 
+The default `typescript` entry passes `maxTsServerMemory: 2048` (MB) to the
+server, which forwards it to tsserver as `--max-old-space-size`. Without a cap
+one server can grow to several GB, and a machine with a few projects open ends
+up with several servers. Raise it for a large workspace:
+
+```jsonc
+"typescript": { "initialization": { "maxTsServerMemory": 4096 } }
+```
+
+The pool logs every server spawn/stop with its PID and the number of live
+servers (`[lsp] pool: …`), so a server that did not exit is visible without
+turning on `debug`. A stop that has to force the server down kills its process
+group, so `tsserver`/`typingsInstaller` cannot outlive it.
+
 ### .NET
 
 | ID | Binary | Install |
