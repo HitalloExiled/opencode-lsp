@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { LspPool } from "../src/pool.js";
 import type { Settings } from "../src/settings.js";
-import { fsWatcherUnavailable, makeTempDir } from "./tmp.js";
+import { fsWatcherUnavailable, makeTempDir, processGone, waitForProcessGone } from "./tmp.js";
 
 // Needs a live watcher (inotify); skipped when the environment cannot provide one.
 const watchReason = fsWatcherUnavailable();
@@ -228,6 +228,52 @@ describe("LspPool", () => {
     await pool.sync(file);
     const initializes = log(root).filter((entry) => entry.method === "initialize");
     expect(initializes).toHaveLength(2);
+  });
+
+  test("an idle stop kills the server's children too", async () => {
+    const root = project();
+    const file = join(root, "src/app.ts");
+    const pool = new LspPool(
+      settings(
+        root,
+        {
+          capabilities: { textDocumentSync: { save: true } },
+          spawnChild: true,
+          childPidFile: "child.pid",
+          ignoreShutdown: true,
+        },
+        { idleShutdownMs: 50 },
+      ),
+      root,
+    );
+    pools.push(pool);
+
+    await pool.sync(file);
+    const pid = Number(readFileSync(join(root, "child.pid"), "utf8"));
+    expect(processGone(pid)).toBe(false);
+
+    expect(await waitForProcessGone(pid, 5_000)).toBe(true);
+  });
+
+  test("shutdown kills the server's children too", async () => {
+    const root = project();
+    const file = join(root, "src/app.ts");
+    const pool = new LspPool(
+      settings(root, {
+        capabilities: { textDocumentSync: { save: true } },
+        spawnChild: true,
+        childPidFile: "child.pid",
+        ignoreShutdown: true,
+      }),
+      root,
+    );
+
+    await pool.sync(file);
+    const pid = Number(readFileSync(join(root, "child.pid"), "utf8"));
+    expect(processGone(pid)).toBe(false);
+
+    await pool.shutdown();
+    expect(await waitForProcessGone(pid, 5_000)).toBe(true);
   });
 
   test.skipIf(watchReason !== undefined)(

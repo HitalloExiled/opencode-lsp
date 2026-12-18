@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { rmSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { LspClient, type ClientOptions, type Diagnostic } from "../src/client.js";
-import { makeTempDir } from "./tmp.js";
+import { makeTempDir, processGone, waitForProcessGone } from "./tmp.js";
 
 const SERVER = fileURLToPath(new URL("./fake-server.ts", import.meta.url));
 
@@ -131,5 +132,21 @@ describe("LspClient", () => {
     await client.start();
     await client.stop();
     expect(client.running).toBe(false);
+  });
+
+  test("a forced stop kills the server's children too", async () => {
+    // The fake server ignores shutdown/exit and leaves its child running, so
+    // the client has to kill the process group instead of the direct child.
+    const { client, root } = makeClient({
+      spawnChild: true,
+      childPidFile: "child.pid",
+      ignoreShutdown: true,
+    });
+    await client.start();
+    const pid = Number(readFileSync(join(root, "child.pid"), "utf8"));
+    expect(processGone(pid)).toBe(false);
+
+    await client.stop();
+    expect(await waitForProcessGone(pid)).toBe(true);
   });
 });

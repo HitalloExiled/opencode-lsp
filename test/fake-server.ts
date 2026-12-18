@@ -6,7 +6,8 @@
  * failures and timeouts without installing a language server.
  */
 
-import { appendFileSync } from "node:fs";
+import { appendFileSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
 
 interface Config {
   capabilities?: Record<string, unknown>;
@@ -22,11 +23,25 @@ interface Config {
   malformed?: boolean;
   /** Exit when `initialize` arrives, before answering it. */
   exitOnInitialize?: boolean;
+  /** Spawn a child that outlives the server, like tsserver does. */
+  spawnChild?: boolean;
+  /** Where the spawned child's PID is written (default: `child.pid`). */
+  childPidFile?: string;
+  /** Stay alive on shutdown/exit, forcing the client's kill path. */
+  ignoreShutdown?: boolean;
   logFile?: string;
 }
 
 const config: Config = JSON.parse(process.env.FAKE_LSP_CONFIG ?? "{}");
 const pendingTimers = new Set<ReturnType<typeof setTimeout>>();
+
+// A grandchild the server does not reap when it exits, like tsserver.
+if (config.spawnChild) {
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+    stdio: "ignore",
+  });
+  writeFileSync(config.childPidFile ?? "child.pid", String(child.pid));
+}
 
 let buffer: Buffer = Buffer.alloc(0);
 
@@ -91,9 +106,11 @@ function handle(message: any): void {
     case "workspace/didChangeConfiguration":
       return;
     case "shutdown":
+      if (config.ignoreShutdown) return;
       respond(null);
       return;
     case "exit":
+      if (config.ignoreShutdown) return;
       process.exit(0);
     case "textDocument/didOpen":
     case "textDocument/didChange":
