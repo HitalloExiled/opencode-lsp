@@ -229,6 +229,13 @@ configuration in the project.
   open are re-read and sent as `didChange`, so a script edit does not leave a
   stale buffer. A server that ignores both can stay stale until the file is
   read or edited; for bulk rewrites the compiler remains the source of truth.
+- Directory mutations are handled too: when a project config appears, changes
+  or disappears mid-session (`tsconfig.json`/`jsconfig.json` for TypeScript
+  servers, `eslint.config.*`, `go.mod`, or a root marker such as a lockfile),
+  the affected servers are restarted against the new layout and their open
+  files are reopened, so a `tsconfig.json` created or a file moved after the
+  server started is not stuck in the old project. Existing servers never
+  reload a newly created `tsconfig.json` on their own.
 - The watcher watches source directories only: dependencies (`node_modules`),
   build output and VCS directories are never watched, so the inotify budget
   stays proportional to the source tree. A directory that cannot be watched

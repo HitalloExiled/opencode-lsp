@@ -80,6 +80,11 @@ proves "the screen behaves" — and here there is no screen.
 - **External changes are announced, not silently synced.** The watcher forwards
   `workspace/didChangeWatchedFiles` and re-reads open documents as `didChange`;
   do not add a second sync path or a filesystem poller.
+- **Project config mutations restart the affected server.** A change to a root
+  marker or declared `configs` pattern (e.g. `tsconfig.json`) that overlaps a
+  server's root stops that entry and reopens its open documents, because
+  running servers (notably tsserver) do not reload a config created after
+  startup.
 - **The plugin reads config files itself** because V2 does not expose the merged
   config to plugins. Keep the source order in sync with OpenCode.
 - **No runtime dependencies beyond zod** (tool schemas). Node built-ins only.

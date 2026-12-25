@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { LspPool } from "../src/pool.js";
+import { isProjectConfig, LspPool } from "../src/pool.js";
 import type { Settings } from "../src/settings.js";
 import { fsWatcherUnavailable, makeTempDir, processGone, waitForProcessGone } from "./tmp.js";
 
@@ -65,6 +65,15 @@ function log(root: string): any[] {
   } catch {
     return [];
   }
+}
+
+async function waitFor(check: () => boolean, timeoutMs = 4_000): Promise<void> {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    if (check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error("timed out waiting for the pool");
 }
 
 function diagnostic(message: string) {
@@ -212,6 +221,65 @@ describe("LspPool", () => {
     await expect(
       pool.request(file, "definitionProvider", (client) => client.request("textDocument/definition", {})),
     ).rejects.toThrow("could start");
+  });
+
+  test.skipIf(watchReason !== undefined)("restarts the server when a tsconfig appears or changes", async () => {
+    const root = project();
+    const file = join(root, "src/app.ts");
+    const pool = new LspPool(
+      settings(root, { capabilities: { textDocumentSync: { save: true } } }),
+      root,
+    );
+    pools.push(pool);
+
+    await pool.sync(file);
+    await waitFor(() => log(root).some((entry) => entry.method === "textDocument/didOpen"));
+
+    writeFileSync(join(root, "tsconfig.json"), JSON.stringify({ compilerOptions: {} }));
+    await waitFor(() => log(root).filter((entry) => entry.method === "initialize").length === 2);
+    // The open file is handed back to the fresh server, with a clean didOpen.
+    await waitFor(() => log(root).filter((entry) => entry.method === "textDocument/didOpen").length === 2);
+
+    writeFileSync(join(root, "tsconfig.json"), JSON.stringify({ compilerOptions: { strict: true } }));
+    await waitFor(() => log(root).filter((entry) => entry.method === "initialize").length === 3);
+    // The config change itself is not forwarded to a server that is being replaced.
+    const forwarded = log(root)
+      .filter((entry) => entry.method === "workspace/didChangeWatchedFiles")
+      .flatMap((entry) => entry.params.changes as any[]);
+    expect(forwarded.some((change) => change.uri.endsWith("/tsconfig.json"))).toBe(false);
+  });
+
+  test.skipIf(watchReason !== undefined)("follows a root marker created mid-session", async () => {
+    const root = project({
+      "packages/a/src/app.ts": "export const x = 1\n",
+    });
+    const file = join(root, "packages/a/src/app.ts");
+    const base = settings(root, { capabilities: { textDocumentSync: { save: true } } });
+    const pool = new LspPool(
+      {
+        ...base,
+        servers: [
+          {
+            id: "typescript",
+            command: [process.execPath, SERVER],
+            extensions: [".ts"],
+            env: base.servers[0]!.env,
+          },
+        ],
+      },
+      root,
+    );
+    pools.push(pool);
+
+    await pool.sync(file);
+    await waitFor(() => log(root).some((entry) => entry.method === "textDocument/didOpen"));
+
+    writeFileSync(join(root, "packages/a/package-lock.json"), "{}");
+    await waitFor(() => log(root).filter((entry) => entry.method === "initialize").length === 2);
+    // The old root's server is stopped and the open file re-synced under the
+    // nearest root, which now holds the marker.
+    await waitFor(() => log(root).some((entry) => entry.method === "shutdown"));
+    await waitFor(() => log(root).filter((entry) => entry.method === "textDocument/didOpen").length === 2);
   });
 
   test("stops an idle server and restarts it on the next sync", async () => {
@@ -363,5 +431,33 @@ describe("LspPool", () => {
     await expect(
       pool.request(file, "definitionProvider", async () => null),
     ).rejects.toThrow(/No LSP server available for \.ts\. Configured servers: csharp\./);
+  });
+});
+
+describe("isProjectConfig", () => {
+  const server = (id: string, extensions: string[]) => ({ id, extensions, command: [], env: {} });
+
+  test("matches TypeScript configs and root markers per server", () => {
+    const ts = server("typescript", [".ts", ".tsx"]);
+    expect(isProjectConfig(ts, "/p/tsconfig.json")).toBe(true);
+    expect(isProjectConfig(ts, "/p/tsconfig.app.json")).toBe(true);
+    expect(isProjectConfig(ts, "/p/packages/a/jsconfig.json")).toBe(true);
+    expect(isProjectConfig(ts, "/p/package-lock.json")).toBe(true);
+    expect(isProjectConfig(ts, "/p/src/app.ts")).toBe(false);
+
+    const rust = server("rust", [".rs"]);
+    expect(isProjectConfig(rust, "/p/Cargo.toml")).toBe(true);
+    expect(isProjectConfig(rust, "/p/tsconfig.json")).toBe(false);
+
+    const eslint = server("eslint", [".ts"]);
+    expect(isProjectConfig(eslint, "/p/eslint.config.mjs")).toBe(true);
+    expect(isProjectConfig(eslint, "/p/.eslintrc.cjs")).toBe(true);
+  });
+
+  test("treats a TypeScript config as relevant to a custom .ts server", () => {
+    const custom = server("my-ts-server", [".ts"]);
+    expect(isProjectConfig(custom, "/p/tsconfig.json")).toBe(true);
+    expect(isProjectConfig(custom, "/p/tsconfig.build.json")).toBe(true);
+    expect(isProjectConfig(custom, "/p/package.json")).toBe(false);
   });
 });
