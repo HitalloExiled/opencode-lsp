@@ -21,6 +21,10 @@ interface Target {
 
 interface Entry {
   readonly key: string;
+  readonly server: ServerConfig;
+  readonly root: string;
+  /** Bumped when a project change invalidates an in-flight start. */
+  generation: number;
   client?: LspClient;
   starting?: Promise<LspClient>;
   broken?: string;
@@ -351,7 +355,13 @@ export class LspPool {
     if (this.#closed) throw new Error("LSP is shut down");
     let entry = this.#entries.get(target.key);
     if (!entry) {
-      entry = { key: target.key, opened: new Set() };
+      entry = {
+        key: target.key,
+        server: target.server,
+        root: target.root,
+        generation: 0,
+        opened: new Set(),
+      };
       this.#entries.set(target.key, entry);
     }
     if (entry.client?.failure) entry.broken = entry.client.failure.message;
@@ -367,46 +377,55 @@ export class LspPool {
     current.warmed = false;
     this.#hub.forgetServer(target.key);
 
-    const client = new LspClient({
-      id: target.key,
-      command: target.server.command,
-      root: target.root,
-      rootUri: pathToFileURL(target.root).href,
-      env: target.server.env,
-      initialization: target.server.initialization,
-      initializeTimeoutMs: this.#settings.initializeTimeoutMs,
-      requestTimeoutMs: this.#settings.requestTimeoutMs,
-      onDiagnostics: (uri, diagnostics, version) => {
-        this.#hub.store(target.key, uri, diagnostics, version, this.#versions.current(uri));
-      },
-      onActivity: () => this.#hub.activity(target.key),
-      onExit: (failure) => {
-        if (failure) current.broken = failure.message;
-        if (current.client === client) current.client = undefined;
-      },
-      debug: this.#settings.debug,
-    });
-
-    current.starting = client
-      .start()
-      .then(() => {
+    current.starting = (async (): Promise<LspClient> => {
+      for (;;) {
+        const generation = current.generation;
+        const client = new LspClient({
+          id: target.key,
+          command: target.server.command,
+          root: target.root,
+          rootUri: pathToFileURL(target.root).href,
+          env: target.server.env,
+          initialization: target.server.initialization,
+          initializeTimeoutMs: this.#settings.initializeTimeoutMs,
+          requestTimeoutMs: this.#settings.requestTimeoutMs,
+          onDiagnostics: (uri, diagnostics, version) => {
+            this.#hub.store(target.key, uri, diagnostics, version, this.#versions.current(uri));
+          },
+          onActivity: () => this.#hub.activity(target.key),
+          onExit: (failure) => {
+            if (current.client !== client) return;
+            if (failure) current.broken = failure.message;
+            current.client = undefined;
+          },
+          debug: this.#settings.debug,
+        });
+        try {
+          await client.start();
+        } catch (error) {
+          // A server that cannot start stays off for this instance instead of
+          // costing every edit a retry.
+          current.broken = message(error);
+          this.#log(current.broken);
+          await client.stop().catch(() => undefined);
+          throw error;
+        }
+        // A project change arrived while the server was starting: its view is
+        // already stale, so stop it and start over with the new layout.
+        if (current.generation !== generation || this.#closed) {
+          await client.stop().catch(() => undefined);
+          if (this.#closed) throw new Error("LSP is shut down");
+          continue;
+        }
         current.client = client;
         this.#lifecycle(`${target.key} started (pid ${client.pid ?? "?"})`);
         this.#touch(current);
         this.#watch();
         return client;
-      })
-      .catch(async (error) => {
-        // A server that cannot start stays off for this instance instead of
-        // costing every edit a retry.
-        current.broken = message(error);
-        this.#log(current.broken);
-        await client.stop();
-        throw error;
-      })
-      .finally(() => {
-        current.starting = undefined;
-      });
+      }
+    })().finally(() => {
+      current.starting = undefined;
+    });
     return current.starting;
   }
 
@@ -432,12 +451,35 @@ export class LspPool {
   #broadcast(changes: WatchedFileChange[]): void {
     // Reports for the old contents would otherwise outlive the change.
     for (const change of changes) this.#hub.forget(change.uri);
+    // A new or moved project config (tsconfig.json, a root marker, …) changes
+    // the server's project model, and most servers never reload it on their
+    // own. Restarting the affected entries makes the next sync boot a fresh
+    // server against the directory as it is now.
+    let reopened: string[] = [];
+    for (const entry of this.#entries.values()) {
+      if (!entry.client?.running && !entry.starting) continue;
+      const reason = changedConfig(entry, changes);
+      if (reason) reopened = reopened.concat(this.#restart(entry, reason));
+    }
     let delivered = 0;
     for (const entry of this.#entries.values()) {
       const client = entry.client;
       if (!client?.running) continue;
       client.notify("workspace/didChangeWatchedFiles", { changes });
       delivered++;
+    }
+    // The restarted servers have no documents open; hand them back the files
+    // that were open so their diagnostics reflect the new project.
+    const deleted = new Set(changes.filter((change) => change.type === DELETED).map((change) => change.uri));
+    for (const uri of new Set(reopened)) {
+      if (deleted.has(uri)) continue;
+      let file: string;
+      try {
+        file = fileURLToPath(uri);
+      } catch {
+        continue;
+      }
+      void this.sync(file).catch((error) => this.#log(`${file}: ${message(error)}`));
     }
     // A document the client opened is owned by the client: the server keeps
     // the last didOpen/didChange text and ignores disk changes for it. Re-read
@@ -460,6 +502,27 @@ export class LspPool {
     if (delivered > 0) {
       this.#log(`notified ${delivered} server(s) of ${changes.length} external change(s)`);
     }
+  }
+
+  /** Drop a running or starting server; returns the URIs that were open. */
+  #restart(entry: Entry, reason: string): string[] {
+    entry.generation++;
+    if (entry.idle) {
+      clearTimeout(entry.idle);
+      entry.idle = undefined;
+    }
+    const client = entry.client;
+    const opened = [...entry.opened];
+    entry.client = undefined;
+    entry.broken = undefined;
+    entry.opened.clear();
+    entry.warmed = false;
+    this.#hub.forgetServer(entry.key);
+    if (client) {
+      this.#lifecycle(`${entry.key} restarting after ${reason}`);
+      void client.stop().catch(() => undefined);
+    }
+    return opened;
   }
 
   async #idle(entry: Entry): Promise<void> {
@@ -507,6 +570,58 @@ export class LspPool {
     for (const entry of this.#entries.values()) if (entry.client?.running) count++;
     return count;
   }
+}
+
+/**
+ * Whether a file's creation, deletion or rewrite changes how this server sees
+ * the project: a root marker of its built-in rule, a declared config pattern,
+ * or a TypeScript config for any server serving TypeScript files.
+ */
+export function isProjectConfig(server: ServerConfig, file: string): boolean {
+  const name = basename(file);
+  const builtin = BUILTIN_SERVERS[server.id];
+  const patterns = new Set<string>(builtin?.root.markers ?? []);
+  for (const pattern of builtin?.configs ?? []) patterns.add(pattern);
+  if (server.extensions.includes(".ts")) {
+    patterns.add("tsconfig.json");
+    patterns.add("jsconfig.json");
+    patterns.add("tsconfig.*.json");
+  }
+  for (const pattern of patterns) {
+    if (matchesName(name, pattern)) return true;
+  }
+  return false;
+}
+
+/** The first project-config change that touches the entry's root, or undefined. */
+function changedConfig(entry: Entry, changes: WatchedFileChange[]): string | undefined {
+  for (const change of changes) {
+    let file: string;
+    try {
+      file = fileURLToPath(change.uri);
+    } catch {
+      continue;
+    }
+    if (!isProjectConfig(entry.server, file)) continue;
+    if (!overlaps(entry.root, file)) continue;
+    const action = change.type === DELETED ? "deleted" : change.type === 1 ? "created" : "changed";
+    return `project config ${action}: ${relative(entry.root, file) || basename(file)}`;
+  }
+  return undefined;
+}
+
+/** The config file is inside the server root or in one of its ancestor directories. */
+function overlaps(root: string, file: string): boolean {
+  const inside = relative(root, file);
+  if (!inside.startsWith("..") && !inside.startsWith("/")) return true;
+  const above = relative(dirname(file), root);
+  return above === "" || (!above.startsWith("..") && !above.startsWith("/"));
+}
+
+function matchesName(name: string, pattern: string): boolean {
+  if (!pattern.includes("*")) return name === pattern;
+  const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+  return new RegExp(`^${escaped}$`).test(name);
 }
 
 function message(error: unknown): string {

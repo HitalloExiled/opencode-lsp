@@ -22,6 +22,13 @@ export interface BuiltinServer {
   /** Executable and arguments used when the config entry declares no command. */
   readonly command: readonly string[];
   readonly root: RootRule;
+  /**
+   * File-name patterns (exact names or `*` wildcards) of project configuration
+   * files outside the root rule. Creating, deleting or rewriting one of these
+   * (or a root marker) changes how a running server sees the project, so the
+   * pool restarts it instead of waiting for a restart the server never does.
+   */
+  readonly configs?: readonly string[];
 }
 
 const LOCKFILES = [
@@ -132,6 +139,7 @@ export const BUILTIN_SERVERS: Record<string, BuiltinServer> = {
     extensions: [...TYPESCRIPT_EXTENSIONS, ".vue"],
     command: ["vscode-eslint-language-server", "--stdio"],
     root: { markers: LOCKFILES },
+    configs: ["eslint.config.*", ".eslintrc", ".eslintrc.*"],
   },
   fsharp: {
     extensions: [".fs", ".fsi", ".fsx", ".fsscript"],
@@ -147,6 +155,7 @@ export const BUILTIN_SERVERS: Record<string, BuiltinServer> = {
     extensions: [".go"],
     command: ["gopls", "serve"],
     root: { markers: ["go.work"] },
+    configs: ["go.mod"],
   },
   "haskell-language-server": {
     extensions: [".hs", ".lhs"],
@@ -250,6 +259,7 @@ export const BUILTIN_SERVERS: Record<string, BuiltinServer> = {
     extensions: TYPESCRIPT_EXTENSIONS,
     command: ["typescript-language-server", "--stdio"],
     root: { markers: LOCKFILES, exclude: ["deno.json", "deno.jsonc"] },
+    configs: ["tsconfig.json", "jsconfig.json", "tsconfig.*.json"],
   },
   vue: {
     extensions: [".vue"],
